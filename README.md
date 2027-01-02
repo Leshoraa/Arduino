@@ -23,9 +23,9 @@ LOKER 1 - - - |
 ```
 
 1. **Tap kartu RFID** di `ESP32-C3` (`LOKER 1` / `LOKER 2`) → kirim `MSG_CMD_GO_LOCKER` ke `ESP32-S3` (`ESP-NOW`).
-2. **Di `BASE`:** lengan di `ESP32-S3` langsung **AMBIL barang** (mode 2-servo aktif: capit nutup `0`→`90` → L1 naik `180` 2s→`90` → L1 turun `0` 2s→`90`).
+2. **Di `BASE`:** preset di `ESP32-S3` (`p`) — **L1 `→0` → L1 `→180` → `[L1 PWM OFF]` → Capit buka (`150`, `100 ms`→`90`) → Base `90°→160°` → `[Base PWM OFF]` → Capit nutup (`30`, `140 ms`→`90`) → Base `160°→90°` → `[Base PWM OFF]`**.
 3. **Antar sampai depan `LOKER`:** maju ikut garis `|` (`S1..S5`) → belok kiri lengkung `90°` → maju masuk cabang `- - -` sampai depan `LOKER` (`BRANCH_DRIVE_MS` atau bumper `CLP`).
-4. **Di depan `LOKER`:** lengan **TARUH barang** (L1 naik `180` 2s→`90` → capit buka `180`→`90` → L1 turun `0` 2s→`90`).
+4. **Di depan `LOKER`:** preset yang sama (`d`) — **L1 `→0` → L1 `→180` → `[L1 PWM OFF]` → Capit buka (`150`, `100 ms`→`90`) → Base `90°→160°` → `[Base PWM OFF]` → Capit nutup (`30`, `140 ms`→`90`) → Base `160°→90°` → `[Base PWM OFF]`**.
 5. **Pulang ke `BASE` *(tanpa muter `360°`)*:** mundur keluar cabang → *reverse turn* `90°` → mundur lurus di jalur `|` kembali ke `BASE`.
 
 ## Diagram Alur Sistem & Gerakan Lengan 4-DOF
