@@ -12,6 +12,8 @@ Repositori ini berisi sketch uji satuan (`tes_*`) dan sistem terintegrasi **2 bo
 
 ## Peta Arena & Alur Kerja (Masuk Cabang Sampai Loker → Mundur BASE)
 
+![Alur Benar: Ambil di BASE, Taruh di Loker, Mundur ke BASE](docs/preview_map_alur_benar.jpg)
+
 ```text
 LOKER 2 - - - |
               |
@@ -25,6 +27,17 @@ LOKER 1 - - - |
 3. **Antar sampai depan `LOKER`:** maju ikut garis `|` (`S1..S5`) → belok kiri lengkung `90°` → maju masuk cabang `- - -` sampai depan `LOKER` (`BRANCH_DRIVE_MS` atau bumper `CLP`).
 4. **Di depan `LOKER`:** lengan **TARUH barang** (L1 turun `180` 2s→`90` → L2 mentok → capit buka `180`→`90` → L2 lipat + L1 naik `0` 2s→`90` → capit nutup `0`→`90`).
 5. **Pulang ke `BASE` *(tanpa muter `360°`)*:** mundur keluar cabang → *reverse turn* `90°` → mundur lurus di jalur `|` kembali ke `BASE`.
+
+## Diagram Alur Sistem & Gerakan Lengan 4-DOF
+
+![Alur Sistem dan 5 Langkah Gerakan Lengan 4-DOF](docs/preview_alur_lengan_4dof.jpg)
+
+<details>
+<summary>Arsip perbandingan awal (Opsi A vs Opsi B — sudah diganti dengan alur masuk cabang di atas)</summary>
+
+![Perbandingan Awal Opsi A vs Opsi B](docs/preview_opsi_a_vs_b_lama.jpg)
+
+</details>
 
 ## Pinout Lengkap (0 Bentrok!)
 
