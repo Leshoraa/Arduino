@@ -2,8 +2,9 @@
 """Kontroler terminal instan (zero-dependency) untuk tes_lengan_4dof ESP32.
 
 Setiap tombol dikirim langsung tanpa menekan Enter.
-Catatan: keluar (Ctrl+C / Ctrl+D) TIDAK mematikan PWM secara paksa agar lengan
-yang sedang menahan beban tidak langsung jatuh. Tekan Spasi/X dulu jika ingin relax.
+Catatan: saat keluar (Ctrl+C / Ctrl+D), skrip mengirim 'z' (HOLD) untuk
+menghentikan gerak JOG/sweep sambil mempertahankan torsi tahan PWM agar lengan
+tidak langsung jatuh. Tekan Spasi/X dulu jika ingin relax (PWM OFF).
 """
 
 import glob
@@ -39,6 +40,22 @@ def configure_serial(fd: int) -> None:
     termios.tcsetattr(fd, termios.TCSANOW, attrs)
 
 
+def write_all(fd: int, data: bytes, timeout_s: float = 0.25) -> None:
+    view = memoryview(data)
+    written = 0
+    while written < len(view):
+        try:
+            n = os.write(fd, view[written:])
+        except BlockingIOError:
+            _, writable, _ = select.select([], [fd], [], timeout_s)
+            if not writable:
+                raise TimeoutError("serial write timed out")
+            continue
+        if n <= 0:
+            raise OSError("serial write returned 0")
+        written += n
+
+
 def main() -> None:
     port = find_port()
     try:
@@ -62,7 +79,11 @@ def main() -> None:
         print("V=step/jog paralel | Z=hold | ,/.=step | 1-4+C/T/[/]/R/U | Spasi/X=relax semua")
         print("Keluar: Ctrl+C atau Ctrl+D.\n")
 
-        os.write(ser_fd, b"h")
+        try:
+            write_all(ser_fd, b"h")
+        except (OSError, TimeoutError):
+            sys.stderr.write("[Terputus] Gagal menulis perintah awal.\n")
+            return
 
         while True:
             readable, _, _ = select.select([stdin_fd, ser_fd], [], [], 0.1)
@@ -71,23 +92,37 @@ def main() -> None:
                 data = os.read(stdin_fd, 32)
                 if not data or b"\x03" in data or b"\x04" in data:
                     break
-                os.write(ser_fd, data)
+                try:
+                    write_all(ser_fd, data)
+                except (OSError, TimeoutError):
+                    sys.stderr.write("\n[Terputus] Gagal mengirim ke perangkat serial.\n")
+                    break
 
             if ser_fd in readable:
                 try:
                     resp = os.read(ser_fd, 1024)
                 except BlockingIOError:
-                    resp = b""
-                if resp:
-                    sys.stdout.buffer.write(resp)
-                    sys.stdout.buffer.flush()
+                    continue
+                except OSError:
+                    sys.stderr.write("\n[Terputus] Koneksi serial hilang.\n")
+                    break
+                if not resp:
+                    sys.stderr.write("\n[Terputus] Perangkat serial dilepas (EOF).\n")
+                    break
+                sys.stdout.buffer.write(resp)
+                sys.stdout.buffer.flush()
     except KeyboardInterrupt:
         pass
     finally:
+        try:
+            # Stop any active JOG/sweep while keeping holding torque enabled.
+            write_all(ser_fd, b"z")
+        except (OSError, TimeoutError):
+            pass
         if old_tty is not None:
             termios.tcsetattr(stdin_fd, termios.TCSADRAIN, old_tty)
         os.close(ser_fd)
-        print("\n[Keluar] Status servo dipertahankan (tekan Spasi/X sebelum keluar jika ingin relax).")
+        print("\n[Keluar] Gerak JOG/tes dihentikan (HOLD); PWM tahan tetap ON.")
 
 
 if __name__ == "__main__":

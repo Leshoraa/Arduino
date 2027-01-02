@@ -46,6 +46,8 @@ bool jogMode = false;  // false: STEP per ketuk | true: JOG kontinu paralel
 int8_t jogDir[NUM_SERVOS] = {0, 0, 0, 0};
 int lastJogPrintedDeg[NUM_SERVOS] = {-1, -1, -1, -1};
 unsigned long lastJogMs = 0;
+unsigned long lastJogCmdMs = 0;
+constexpr unsigned long JOG_TIMEOUT_MS = 10000;
 
 // State parser tombol panah ANSI (ESC [ A/B/C/D)
 enum EscState : uint8_t {
@@ -54,6 +56,7 @@ enum EscState : uint8_t {
   ESC_GOT_BRACKET
 };
 EscState escState = ESC_NONE;
+bool escHasParams = false;
 unsigned long escStartMs = 0;
 constexpr unsigned long ESC_TIMEOUT_MS = 50;
 
@@ -200,7 +203,14 @@ void nudgeServo(uint8_t idx, int deltaDeg) {
       printServoLine(idx, "JOG STOP");
       return;
     }
+    if ((newDir > 0 && currentDeg[idx] >= maxDeg[idx]) ||
+        (newDir < 0 && currentDeg[idx] <= minDeg[idx])) {
+      jogDir[idx] = 0;
+      printServoLine(idx, (newDir > 0) ? "MENTOK MAX" : "MENTOK MIN");
+      return;
+    }
     jogDir[idx] = newDir;
+    lastJogCmdMs = millis();
     servoEnabled[idx] = true;
     lastJogPrintedDeg[idx] = currentDeg[idx];
     if (Serial) {
@@ -272,6 +282,19 @@ void updateJog(unsigned long now) {
   }
   lastJogMs = now;
 
+  bool anyJog = false;
+  for (uint8_t i = 0; i < NUM_SERVOS; i++) {
+    if (jogDir[i] != 0) {
+      anyJog = true;
+      break;
+    }
+  }
+  if (anyJog && (now - lastJogCmdMs >= JOG_TIMEOUT_MS)) {
+    stopAllMotion();
+    if (Serial) Serial.println("[HOLD] JOG timeout (10s tanpa input)");
+    return;
+  }
+
   for (uint8_t i = 0; i < NUM_SERVOS; i++) {
     if (jogDir[i] == 0) continue;
 
@@ -293,24 +316,45 @@ void updateJog(unsigned long now) {
 }
 
 void handleByte(uint8_t raw) {
-  // Parser tombol panah ANSI (ESC [ A/B/C/D)
+  // Parser tombol panah ANSI murni (ESC [ A/B/C/D); abaikan urutan berparameter (mis. Shift+Up)
   if (escState == ESC_GOT_ESC) {
     if (raw == '[') {
       escState = ESC_GOT_BRACKET;
+      escHasParams = false;
+      escStartMs = millis();
+      return;
+    }
+    if (raw == 'O') {
+      // Abaikan urutan SS3 (F1..F4 = ESC O P/Q/R/S) agar tidak memicu reset-limit 'r'
+      escState = ESC_GOT_BRACKET;
+      escHasParams = true;
       escStartMs = millis();
       return;
     }
     escState = ESC_NONE;
   } else if (escState == ESC_GOT_BRACKET) {
-    escState = ESC_NONE;
-    const int step = STEP_OPTIONS[stepIndex];
-    switch (raw) {
-      case 'A': nudgeServo(2, step); return;   // ↑ : S3 (GPIO 22) tambah
-      case 'B': nudgeServo(2, -step); return;  // ↓ : S3 (GPIO 22) kurang
-      case 'C': nudgeServo(3, step); return;   // → : S4 Capit (GPIO 21) tambah
-      case 'D': nudgeServo(3, -step); return;  // ← : S4 Capit (GPIO 21) kurang
-      default:  return;
+    if (raw >= 0x20 && raw <= 0x3F) {
+      escHasParams = true;
+      escStartMs = millis();
+      return;
     }
+    if (raw >= 0x40 && raw <= 0x7E) {
+      const bool plainArrow = !escHasParams;
+      escState = ESC_NONE;
+      escHasParams = false;
+      if (!plainArrow) return;
+      const int step = STEP_OPTIONS[stepIndex];
+      switch (raw) {
+        case 'A': nudgeServo(2, step); return;   // ↑ : S3 (GPIO 22) tambah
+        case 'B': nudgeServo(2, -step); return;  // ↓ : S3 (GPIO 22) kurang
+        case 'C': nudgeServo(3, step); return;   // → : S4 Capit (GPIO 21) tambah
+        case 'D': nudgeServo(3, -step); return;  // ← : S4 Capit (GPIO 21) kurang
+        default:  return;
+      }
+    }
+    escState = ESC_NONE;
+    escHasParams = false;
+    return;
   }
 
   if (raw == 0x1B) {
@@ -465,13 +509,15 @@ void setup() {
 }
 
 void loop() {
-  while (Serial.available() > 0) {
+  uint8_t budget = 32;
+  while (Serial.available() > 0 && budget-- > 0) {
     handleByte(static_cast<uint8_t>(Serial.read()));
   }
 
   const unsigned long now = millis();
   if (escState != ESC_NONE && (now - escStartMs >= ESC_TIMEOUT_MS)) {
     escState = ESC_NONE;
+    escHasParams = false;
   }
 
   updateSweep(now);

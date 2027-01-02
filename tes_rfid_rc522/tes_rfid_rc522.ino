@@ -133,7 +133,8 @@ void setup() {
 }
 
 void loop() {
-  while (Serial.available() > 0) {
+  uint8_t budget = 32;
+  while (Serial.available() > 0 && budget-- > 0) {
     handleSerialCommand(static_cast<char>(Serial.read()));
   }
 

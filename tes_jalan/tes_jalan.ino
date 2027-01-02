@@ -71,6 +71,7 @@ unsigned long lastCmdMs = 0;
 unsigned long lastRampMs = 0;
 
 EscState escState = ESC_NONE;
+bool escHasParams = false;
 unsigned long escStartMs = 0;
 
 // Terapkan output langsung ke 1 kanal TB6612FNG
@@ -252,24 +253,46 @@ void printHelp() {
 }
 
 void handleByte(uint8_t raw) {
-  // Parser non-blocking untuk tombol panah ANSI (ESC [ A/B/C/D)
+  // Parser non-blocking untuk tombol panah ANSI murni (ESC [ A/B/C/D).
+  // Abaikan urutan CSI berparameter (mis. Shift+Up = ESC[1;2A) agar tidak salah memicu gerak.
   if (escState == ESC_GOT_ESC) {
     if (raw == '[') {
       escState = ESC_GOT_BRACKET;
+      escHasParams = false;
+      escStartMs = millis();
+      return;
+    }
+    if (raw == 'O') {
+      // Abaikan urutan SS3 (mis. tombol F1..F4 = ESC O P/Q/R/S) agar tidak memicu perintah 'o'/'r'
+      escState = ESC_GOT_BRACKET;
+      escHasParams = true;
       escStartMs = millis();
       return;
     }
     escState = ESC_NONE;
     // Lanjut proses byte ini sebagai perintah normal
   } else if (escState == ESC_GOT_BRACKET) {
-    escState = ESC_NONE;
-    switch (raw) {
-      case 'A': setMotion(MOTION_FWD, true); return;
-      case 'B': setMotion(MOTION_BWD, true); return;
-      case 'C': setMotion(MOTION_PIVOT_RIGHT, true); return;
-      case 'D': setMotion(MOTION_PIVOT_LEFT, true); return;
-      default:  return;
+    if (raw >= 0x20 && raw <= 0x3F) {
+      escHasParams = true;
+      escStartMs = millis();
+      return;
     }
+    if (raw >= 0x40 && raw <= 0x7E) {
+      const bool plainArrow = !escHasParams;
+      escState = ESC_NONE;
+      escHasParams = false;
+      if (!plainArrow) return;
+      switch (raw) {
+        case 'A': setMotion(MOTION_FWD, true); return;
+        case 'B': setMotion(MOTION_BWD, true); return;
+        case 'C': setMotion(MOTION_PIVOT_RIGHT, true); return;
+        case 'D': setMotion(MOTION_PIVOT_LEFT, true); return;
+        default:  return;
+      }
+    }
+    escState = ESC_NONE;
+    escHasParams = false;
+    return;
   }
 
   if (raw == 0x1B) {  // ESC
@@ -332,14 +355,33 @@ void handleByte(uint8_t raw) {
       break;
 
     case 'i':
+      // Turunkan kanal ke 0 dengan deadtime singkat sebelum membalik polaritas H-bridge
+      if (currentA != 0) {
+        currentA = 0;
+        applyOutputs();
+        delay(20);
+      }
       invertA = !invertA;
-      applyOutputs();
+      lastRampMs = millis();
+      if (!useRamp && currentMotion != MOTION_STOP) {
+        currentA = targetA;
+        applyOutputs();
+      }
       printStatus();
       break;
 
     case 'o':
+      if (currentB != 0) {
+        currentB = 0;
+        applyOutputs();
+        delay(20);
+      }
       invertB = !invertB;
-      applyOutputs();
+      lastRampMs = millis();
+      if (!useRamp && currentMotion != MOTION_STOP) {
+        currentB = targetB;
+        applyOutputs();
+      }
       printStatus();
       break;
 
@@ -412,8 +454,9 @@ void setup() {
 }
 
 void loop() {
-  // Baca seluruh byte yang tersedia tanpa blocking
-  while (Serial.available() > 0) {
+  // Batasi byte yang dibaca per iterasi agar burst serial tidak menunda deadman/ramp
+  uint8_t budget = 32;
+  while (Serial.available() > 0 && budget-- > 0) {
     handleByte(static_cast<uint8_t>(Serial.read()));
   }
 
@@ -422,6 +465,7 @@ void loop() {
   // Batalkan status escape jika tombol hanya ESC tunggal (bukan panah)
   if (escState != ESC_NONE && (now - escStartMs >= ESC_TIMEOUT_MS)) {
     escState = ESC_NONE;
+    escHasParams = false;
   }
 
   // Failsafe deadman pada mode AUTO-STOP
