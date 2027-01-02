@@ -1,6 +1,6 @@
 # Sistem Robot Pengantar Barang (2 Board: ESP32-C3 RFID ↔ ESP32-S3 RC + Lengan 4-DOF)
 
-Repositori ini berisi sketch uji satuan (`tes_*`) dan sistem terintegrasi **2 board** (`robot_*`):
+Repositori ini berisi sketch uji satuan (`tes_*`) dan sistem terintegrasi **2 board** (`robot_*`). Panduan lengkap perakitan, skema daya, dan langkah uji bertahap ada di [**PANDUAN_RAKIT.md**](PANDUAN_RAKIT.md).
 
 | Folder | Board | Fungsi |
 | --- | --- | --- |
