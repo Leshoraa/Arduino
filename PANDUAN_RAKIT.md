@@ -68,7 +68,7 @@ flowchart LR
 
 ## 4. Wiring Board 2 — `ESP32-S3` All-in-One (`robot_rc_s3`)
 
-Total **17 GPIO terpakai**, semuanya unik dan tidak bentrok dengan USB native (`GPIO 19/20`), flash/PSRAM (`26–37`), strapping (`0, 3, 45, 46`), UART0 (`43, 44`), maupun RGB LED (`48`).
+Total **17 GPIO terpakai**, semuanya unik dan tidak bentrok dengan USB native (`GPIO 19/20`), flash/PSRAM (`26–37`), strapping (`0, 3, 45, 46`), maupun UART0 (`43, 44`). *(Catatan: `GPIO 38` dan `GPIO 48` pada sebagian DevKitC-1 ikut terhubung ke RGB LED onboard; pada varian WROOM-2/Octal tertentu, `GPIO 47/48` mungkin berada di domain `1.8V`.)*
 
 ### A. Driver Motor `TB6612FNG` ↔ `ESP32-S3`
 
@@ -106,10 +106,10 @@ Total **17 GPIO terpakai**, semuanya unik dan tidak bentrok dengan USB native (`
 
 | Sendi | Tipe Servo | Kabel Sinyal (Oranye/Kuning) | Kabel Daya (Merah/Coklat) |
 | --- | --- | --- | --- |
-| **Lengan 1** | **`360°`** (`0`=naik, **`90`=STOP**, `180`=turun) | `GPIO 18` | Buck `5V` + Common `GND` |
-| **Lengan 2** | **`180°`** *(posisi)* | **`GPIO 8`** *(bukan `19`, karena `19/20` USB native `ESP32-S3`)* | Buck `5V` + Common `GND` |
-| **Base** | **`180°`** *(posisi)* | **`GPIO 9`** | Buck `5V` + Common `GND` |
-| **Capit** | **`360°`** (`0`=nutup, **`90`=STOP**, `180`=buka) | `GPIO 21` | Buck `5V` + Common `GND` |
+| **Base** | **`180°`** *(posisi)* | **`GPIO 1`** | Buck `5V` + Common `GND` |
+| **Shoulder / Lengan 1** | **`360°`** (`0`=naik, **`90`=STOP**, `180`=turun) | **`GPIO 2`** | Buck `5V` + Common `GND` |
+| **Elbow / Lengan 2** | **`180°`** *(posisi)* | **`GPIO 47`** | Buck `5V` + Common `GND` |
+| **Gripper / Capit** | **`360°`** (`0`=nutup, **`90`=STOP**, `180`=buka) | **`GPIO 48`** | Buck `5V` + Common `GND` |
 
 ---
 

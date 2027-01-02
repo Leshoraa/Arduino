@@ -26,12 +26,12 @@ constexpr uint8_t WIFI_CHANNEL = 1;
 uint8_t RC_MAC_ADDR[6] = {0xFF, 0xFF, 0xFF, 0xFF, 0xFF, 0xFF};
 
 // --- Mapping UID kartu RFID ke nomor loker ---
-// Ganti dengan UID kartu asli milikmu (tercetak di Serial saat tap kartu).
+// UID asli hasil pembacaan RC522 (MIFARE 1KB, 4-byte).
 const uint8_t UID_LEN_LOKER_1 = 4;
-const uint8_t UID_LOKER_1[] = {0xDE, 0xAD, 0xBE, 0x01};  // <-- PLACEHOLDER
+const uint8_t UID_LOKER_1[] = {0x13, 0x33, 0x1F, 0x2D};  // 13:33:1F:2D
 
 const uint8_t UID_LEN_LOKER_2 = 4;
-const uint8_t UID_LOKER_2[] = {0xDE, 0xAD, 0xBE, 0x02};  // <-- PLACEHOLDER
+const uint8_t UID_LOKER_2[] = {0x93, 0x31, 0x03, 0x2D};  // 93:31:03:2D
 
 // Protokol paket bersama (harus identik dengan robot_rc_s3)
 constexpr uint16_t PKT_MAGIC   = 0x5242;  // "RB"

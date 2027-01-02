@@ -23,9 +23,9 @@ LOKER 1 - - - |
 ```
 
 1. **Tap kartu RFID** di `ESP32-C3` (`LOKER 1` / `LOKER 2`) → kirim `MSG_CMD_GO_LOCKER` ke `ESP32-S3` (`ESP-NOW`).
-2. **Di `BASE`:** lengan di `ESP32-S3` langsung **AMBIL barang** (L1 turun `180` 2s→`90` → L2 mentok → capit buka `180`→`90` → capit nutup `0`→`90` → L2 lipat + L1 naik `0` 2s→`90`).
+2. **Di `BASE`:** lengan di `ESP32-S3` langsung **AMBIL barang** (mode 2-servo aktif: capit nutup `0`→`90` → L1 naik `180` 2s→`90` → L1 turun `0` 2s→`90`).
 3. **Antar sampai depan `LOKER`:** maju ikut garis `|` (`S1..S5`) → belok kiri lengkung `90°` → maju masuk cabang `- - -` sampai depan `LOKER` (`BRANCH_DRIVE_MS` atau bumper `CLP`).
-4. **Di depan `LOKER`:** lengan **TARUH barang** (L1 turun `180` 2s→`90` → L2 mentok → capit buka `180`→`90` → L2 lipat + L1 naik `0` 2s→`90` → capit nutup `0`→`90`).
+4. **Di depan `LOKER`:** lengan **TARUH barang** (L1 naik `180` 2s→`90` → capit buka `180`→`90` → L1 turun `0` 2s→`90`).
 5. **Pulang ke `BASE` *(tanpa muter `360°`)*:** mundur keluar cabang → *reverse turn* `90°` → mundur lurus di jalur `|` kembali ke `BASE`.
 
 ## Diagram Alur Sistem & Gerakan Lengan 4-DOF
@@ -48,10 +48,10 @@ LOKER 1 - - - |
 - **TB6612FNG:** `PWMA = 38`, `AIN1 = 40`, `AIN2 = 10`, `PWMB = 17`, `BIN1 = 12`, `BIN2 = 13`, `STBY = 14`
 - **TCRT5000 + CLP:** `S1 = 4`, `S2 = 5`, `S3 = 6`, `S4 = 7`, `S5 = 15`, `CLP = 16`
 - **Lengan 4-DOF** *(memakai 4 channel LEDC 50 Hz terpisah dari 2 channel motor 20 kHz — total 6/8 ch & 2/4 timer)*:
-  - `S1` **Lengan 1 (`360°`):** `GPIO 18` — `0` = naik, **`90` = STOP (titik 0)**, `180` = turun *(hard limit `2000 ms` → otomatis kembali ke **`90`**)*
-  - `S2` **Lengan 2 (`180°`):** `GPIO 8` *(dipindah dari `19` karena `GPIO 19/20` dipakai USB native `ESP32-S3`)*
-  - `S3` **Base (`180°`):** `GPIO 9` *(dipindah dari `22`)*
-  - `S4` **Capit (`360°`):** `GPIO 21` — `0` = nutup, **`90` = STOP (titik 0)**, `180` = buka *(durasi awal `800 ms` → otomatis kembali ke **`90`**, hard cap `2000 ms`)*
+  - **Base (`180°`):** `GPIO 1`
+  - **Shoulder / Lengan 1 (`360°`):** `GPIO 2` — `0` = naik, **`90` = STOP (titik 0)**, `180` = turun *(hard limit `2000 ms` → otomatis kembali ke **`90`**)*
+  - **Elbow / Lengan 2 (`180°`):** `GPIO 47`
+  - **Gripper / Capit (`360°`):** `GPIO 48` — `0` = nutup, **`90` = STOP (titik 0)**, `180` = buka *(durasi awal `800 ms` → otomatis kembali ke **`90`**, hard cap `2000 ms`)* *(catatan: pada beberapa DevKitC-1, `GPIO 48` ikut terhubung ke RGB LED onboard)*
 
 > **Daya:** Motor TB6612FNG dan 4 servo lengan wajib memakai supply eksternal yang memadai dengan **GND disatukan ke GND ESP32-S3**. `RC522` di `ESP32-C3` wajib **`3.3V`**.
 

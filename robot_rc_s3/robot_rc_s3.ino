@@ -12,12 +12,12 @@
 //
 // Alur Kerja (Masuk cabang sampai depan LOKER -> Mundur ke BASE):
 //   1. Terima target Loker 1 / 2 dari robot_rfid_c3 via ESP-NOW
-//   2. Di BASE: lengan AMBIL barang (L1 turun 2s->90, L2 mentok,
-//      capit buka, capit nutup, L2 lipat + L1 naik 2s->90)
+//   2. Di BASE: lengan AMBIL barang (Capit nutup -> L1 naik 2s->90 ->
+//      L1 turun 2s->90)
 //   3. Maju ikut garis '|' -> belok kiri lengkung 90° -> maju cabang
 //      '- - -' sampai tepat di depan LOKER (timer atau bumper CLP)
-//   4. Di LOKER: lengan TARUH barang (L1 turun 2s->90, L2 mentok,
-//      capit buka, L2 lipat + L1 naik 2s->90, capit nutup)
+//   4. Di LOKER: lengan TARUH barang (L1 naik 2s->90 -> Capit buka ->
+//      L1 turun 2s->90)
 //   5. TANPA putar 360°: mundur keluar cabang -> reverse turn 90° ->
 //      mundur lurus kembali ke BASE
 // ============================================================
@@ -42,12 +42,15 @@ constexpr int PIN_CLP = 16;  // Bumper depan (deteksi tiba di depan loker, opsio
 constexpr int LINE_PINS[5] = {PIN_S1, PIN_S2, PIN_S3, PIN_S4, PIN_S5};
 
 // --- Pinout Lengan 4-DOF (BEBAS BENTROK di ESP32-S3!) ---
+// Urutan: Base=1, Shoulder (Lengan 1, 360°)=2, Elbow (Lengan 2, 180°)=47, Gripper (Capit, 360°)=48
 // Menghindari: TB6612FNG (10,12,13,14,17,38,40), TCRT5000 (4,5,6,7,15,16),
-// USB native (19,20), flash/PSRAM (26-37), strapping (0,3,45,46), UART0 (43,44), RGB (48).
-constexpr int PIN_LENGAN1_360 = 18;  // S1: 360° (0=naik, 90=STOP, 180=turun)
-constexpr int PIN_LENGAN2_180 = 8;   // S2: 180° posisi (pengganti GPIO 19 karena USB D-)
-constexpr int PIN_BASE_180    = 9;   // S3: 180° posisi (pengganti GPIO 22)
-constexpr int PIN_CAPIT_360   = 21;  // S4: 360° (0=nutup, 90=STOP, 180=buka)
+// USB native (19,20), flash/PSRAM (26-37), strapping (0,3,45,46), UART0 (43,44).
+// Catatan: pada beberapa DevKitC-1, GPIO 48 terhubung ke RGB LED onboard (bisa ikut berkedip);
+// pada varian WROOM-2/Octal tertentu, GPIO 47/48 mungkin di domain 1.8V.
+constexpr int PIN_BASE_180    = 1;   // Base (180° posisi)
+constexpr int PIN_LENGAN1_360 = 2;   // Shoulder / Lengan 1 (360°: 0=naik, 90=STOP, 180=turun)
+constexpr int PIN_LENGAN2_180 = 47;  // Elbow / Lengan 2 (180° posisi)
+constexpr int PIN_CAPIT_360   = 48;  // Gripper / Capit (360°: 0=nutup, 90=STOP, 180=buka)
 
 // --- Konfigurasi LEDC (ESP32-S3 punya 8 ch / 4 timer -> pakai 6 ch / 2 timer) ---
 constexpr uint32_t MOTOR_PWM_FREQ_HZ = 20000;
@@ -61,10 +64,15 @@ constexpr uint32_t SERVO_TICKS     = (1UL << SERVO_RES_BITS);
 constexpr int      MIN_PULSE_US    = 500;
 constexpr int      MAX_PULSE_US    = 2500;
 
+// false: hanya aktifkan Lengan 1 (GPIO 2) + Capit (GPIO 48); L2 & Base OFF (hemat arus & cegah BOD)
+// true : aktifkan keempat servo (Base, Lengan 1, Lengan 2, Capit)
+constexpr bool ENABLE_L2_AND_BASE = false;
+
 // --- Kalibrasi 2 Servo 360° (Lengan 1 & Capit) ---
-constexpr int           L1_UP_VAL        = 0;     // Naik mentok
+// Arah disesuaikan hasil uji fisik (sebelumnya 0 malah turun -> ditukar):
+constexpr int           L1_UP_VAL        = 180;   // Naik
 constexpr int           L1_STOP_VAL      = 90;    // Titik 0 / STOP (sesuaikan 88..93 jika merayap)
-constexpr int           L1_DOWN_VAL      = 180;   // Turun mentok
+constexpr int           L1_DOWN_VAL      = 0;     // Turun
 constexpr unsigned long L1_DOWN_TIME_MS  = 2000;  // Maks 2 detik -> wajib kembali ke 90
 constexpr unsigned long L1_UP_TIME_MS    = 2000;  // Maks 2 detik -> wajib kembali ke 90
 constexpr unsigned long L1_HARD_MAX_MS   = 2000;  // Watchdog keras absolut
@@ -72,18 +80,25 @@ constexpr unsigned long L1_HARD_MAX_MS   = 2000;  // Watchdog keras absolut
 constexpr int           CAPIT_CLOSE_VAL   = 0;     // Nutup
 constexpr int           CAPIT_STOP_VAL    = 90;    // Titik 0 / STOP
 constexpr int           CAPIT_OPEN_VAL    = 180;   // Buka
-constexpr unsigned long CAPIT_OPEN_MS     = 800;   // Durasi buka (ubah sesuai mekanik, <= 2000 ms)
-constexpr unsigned long CAPIT_CLOSE_MS    = 800;   // Durasi nutup (ubah sesuai mekanik, <= 2000 ms)
+unsigned long           capitOpenMs       = 350;   // Durasi buka singkat agar tidak mentok/nyangkut (ubah live via '[' / ']')
+unsigned long           capitCloseMs      = 500;   // Durasi nutup (ubah live via '-' / '=', <= 2000 ms)
 constexpr unsigned long CAPIT_HARD_MAX_MS = 2000;  // Watchdog keras absolut
-constexpr bool          CLOSE_CAPIT_AFTER_DROP = true;
-constexpr bool          RELAX_360_AFTER_STOP   = false;
+constexpr bool          CLOSE_CAPIT_AFTER_DROP = false;  // false: hindari gerakan stall ekstra setelah lepas barang
+constexpr bool          PICK_OPEN_BEFORE_GRAB  = false;  // false: AMBIL langsung L1 naik -> Capit nutup -> L1 turun
+// true: setelah kirim STOP (90) selama STOP_PULSE_HOLD_MS, matikan PWM (duty=0) untuk hemat arus & cegah merayap.
+// Set false jika servo masih bergerak/merosot saat PWM OFF.
+constexpr bool          RELAX_360_AFTER_STOP   = true;
+constexpr unsigned long STOP_PULSE_HOLD_MS     = 250;    // ~12 pulsa netral 90 agar servo 360 benar-benar berhenti
+// Soft-start singkat servo 360° dari 90 -> target untuk menekan lonjakan arus start (inrush current)
+constexpr unsigned long SOFT_START_360_MS      = 80;
 
 // --- Kalibrasi Lengan 2 & Base (180°) ---
 constexpr int           L2_FOLD_DEG   = 30;
 constexpr int           L2_MENTOK_DEG = 160;
 constexpr int           BASE_HOME_DEG = 90;
 constexpr unsigned long POS_STEP_MS   = 15;
-constexpr unsigned long STEP_PAUSE_MS = 250;
+constexpr unsigned long STEP_PAUSE_MS           = 800;   // Beri waktu rel daya pulih sesudah L1/Capit jalan
+constexpr unsigned long PAUSE_BEFORE_L1_DOWN_MS = 1000;  // Jeda tegas sesudah capit nutup sebelum L1 turun
 
 // --- Kalibrasi Sensor & Motor ---
 bool lineActiveLow   = true;   // true: garis hitam = 0 (LOW) | false: garis hitam = 1 (HIGH)
@@ -158,13 +173,16 @@ struct Servo360 {
   int stopVal;
   unsigned long hardMaxMs;
   bool running;
+  bool stopPulseActive;
   int activeVal;
+  int lastWrittenVal;
   unsigned long startMs;
   unsigned long runDurMs;
+  unsigned long stopPulseStartMs;
 };
 
-Servo360 l1    = {PIN_LENGAN1_360, L1_STOP_VAL,    L1_HARD_MAX_MS,    false, L1_STOP_VAL,    0, 0};
-Servo360 capit = {PIN_CAPIT_360,   CAPIT_STOP_VAL, CAPIT_HARD_MAX_MS, false, CAPIT_STOP_VAL, 0, 0};
+Servo360 l1    = {PIN_LENGAN1_360, L1_STOP_VAL,    L1_HARD_MAX_MS,    false, false, L1_STOP_VAL,    L1_STOP_VAL,    0, 0, 0};
+Servo360 capit = {PIN_CAPIT_360,   CAPIT_STOP_VAL, CAPIT_HARD_MAX_MS, false, false, CAPIT_STOP_VAL, CAPIT_STOP_VAL, 0, 0, 0};
 
 int l2CurrentDeg   = L2_FOLD_DEG;
 int l2TargetDeg    = L2_FOLD_DEG;
@@ -182,7 +200,9 @@ enum ArmMode : uint8_t {
 enum ArmSeq : uint8_t {
   AS_IDLE = 0,
   AS_BASE_AIM,
-  AS_L1_DOWN,
+  AS_PICK_CLOSE_FIRST,
+  AS_PICK_PAUSE_CLOSE,
+  AS_L1_UP,
   AS_PAUSE_1,
   AS_L2_MENTOK,
   AS_PAUSE_2,
@@ -191,7 +211,7 @@ enum ArmSeq : uint8_t {
   AS_CAPIT_CLOSE_GRAB,
   AS_PAUSE_4,
   AS_L2_FOLD,
-  AS_L1_UP,
+  AS_L1_DOWN,
   AS_CAPIT_CLOSE_DROP
 };
 
@@ -285,11 +305,15 @@ void writeServoRaw(int pin, int val) {
 void stop360(Servo360& sv, const char* label) {
   sv.running = false;
   sv.activeVal = sv.stopVal;
+  sv.lastWrittenVal = sv.stopVal;
   sv.runDurMs = 0;
+  // Selalu kirim sinyal STOP (90) dulu; jika RELAX_360_AFTER_STOP aktif, PWM dimatikan 50ms kemudian
+  writeServoRaw(sv.pin, sv.stopVal);
   if (RELAX_360_AFTER_STOP) {
-    ledcWrite(sv.pin, 0);
+    sv.stopPulseActive = true;
+    sv.stopPulseStartMs = millis();
   } else {
-    writeServoRaw(sv.pin, sv.stopVal);
+    sv.stopPulseActive = false;
   }
   if (label != nullptr && Serial) {
     Serial.printf("[STOP-360] %s (GPIO %d) -> %d\n", label, sv.pin, sv.stopVal);
@@ -303,10 +327,14 @@ void start360(Servo360& sv, int targetVal, unsigned long durationMs, const char*
     return;
   }
   sv.running = true;
+  sv.stopPulseActive = false;
   sv.activeVal = constrain(targetVal, 0, 180);
   sv.startMs = millis();
   sv.runDurMs = safeDur;
-  writeServoRaw(sv.pin, sv.activeVal);
+  // Mulai dari netral (90) lalu ramp halus selama SOFT_START_360_MS untuk meredam lonjakan arus
+  const int initialVal = (SOFT_START_360_MS > 0) ? sv.stopVal : sv.activeVal;
+  sv.lastWrittenVal = initialVal;
+  writeServoRaw(sv.pin, initialVal);
   if (label != nullptr && Serial) {
     Serial.printf("[RUN-360] %s (GPIO %d) val=%d selama %lu ms -> STOP ke %d\n",
                   label, sv.pin, sv.activeVal, safeDur, sv.stopVal);
@@ -314,9 +342,31 @@ void start360(Servo360& sv, int targetVal, unsigned long durationMs, const char*
 }
 
 void update360Watchdog(Servo360& sv, unsigned long now, const char* label) {
-  if (!sv.running) return;
-  if (now - sv.startMs >= sv.runDurMs || now - sv.startMs >= sv.hardMaxMs) {
+  if (!sv.running) {
+    if (sv.stopPulseActive && (now - sv.stopPulseStartMs >= STOP_PULSE_HOLD_MS)) {
+      sv.stopPulseActive = false;
+      ledcWrite(sv.pin, 0);
+    }
+    return;
+  }
+
+  const unsigned long elapsed = now - sv.startMs;
+  if (elapsed >= sv.runDurMs || elapsed >= sv.hardMaxMs) {
     stop360(sv, label);
+    return;
+  }
+
+  if (SOFT_START_360_MS > 0 && elapsed < SOFT_START_360_MS) {
+    const int ramped = sv.stopVal +
+        static_cast<int>((static_cast<int32_t>(sv.activeVal - sv.stopVal) * static_cast<int32_t>(elapsed)) /
+                         static_cast<int32_t>(SOFT_START_360_MS));
+    if (ramped != sv.lastWrittenVal) {
+      sv.lastWrittenVal = ramped;
+      writeServoRaw(sv.pin, ramped);
+    }
+  } else if (sv.lastWrittenVal != sv.activeVal) {
+    sv.lastWrittenVal = sv.activeVal;
+    writeServoRaw(sv.pin, sv.activeVal);
   }
 }
 
@@ -355,49 +405,101 @@ void armStartSequence(ArmMode mode) {
   }
   armMode = mode;
   armJustFinished = false;
-  posServosEnabled = true;
-  baseTargetDeg = BASE_HOME_DEG;
-  writeServoRaw(PIN_BASE_180, baseCurrentDeg);
-  writeServoRaw(PIN_LENGAN2_180, l2CurrentDeg);
+  if (ENABLE_L2_AND_BASE) {
+    posServosEnabled = true;
+    baseTargetDeg = BASE_HOME_DEG;
+    writeServoRaw(PIN_BASE_180, baseCurrentDeg);
+    writeServoRaw(PIN_LENGAN2_180, l2CurrentDeg);
+  } else {
+    posServosEnabled = false;
+  }
 
-  Serial.printf("[ARM] Mulai sekuens %s:\n",
-                (mode == ARM_PICKUP) ? "AMBIL BARANG DI BASE" : "TARUH BARANG DI LOKER");
+  Serial.printf("[ARM] Mulai sekuens %s (%s):\n",
+                (mode == ARM_PICKUP) ? "AMBIL BARANG DI BASE" : "TARUH BARANG DI LOKER",
+                ENABLE_L2_AND_BASE ? "4-servo" : "Lengan 1 + Capit saja");
   enterArmSeq(AS_BASE_AIM, millis());
 }
 
 void updateArmSequence(unsigned long now) {
+  const bool isPick = (armMode == ARM_PICKUP);
+  const uint8_t pickSteps = (ENABLE_L2_AND_BASE ? 5 : 3) + (PICK_OPEN_BEFORE_GRAB ? 1 : 0);
+  const uint8_t dropSteps = (ENABLE_L2_AND_BASE ? 5 : 3) + (CLOSE_CAPIT_AFTER_DROP ? 1 : 0);
+  const uint8_t totalSteps = isPick ? pickSteps : dropSteps;
+
   switch (armSeq) {
     case AS_IDLE:
       break;
 
     case AS_BASE_AIM:
-      if (baseCurrentDeg == baseTargetDeg) {
-        Serial.println("  1/5 Lengan 1 turun mentok (180 selama 2000 ms -> 90)");
-        start360(l1, L1_DOWN_VAL, L1_DOWN_TIME_MS, "L1-TURUN");
-        enterArmSeq(AS_L1_DOWN, now);
+      if (!ENABLE_L2_AND_BASE || baseCurrentDeg == baseTargetDeg) {
+        if (isPick && !PICK_OPEN_BEFORE_GRAB) {
+          // AMBIL : 1. Nutup capit dulu -> 2. Naikin L1 -> (L2 mentok/lipat) -> 3. Turunin L1
+          Serial.printf("  1/%u Nutup capit (%d selama %lu ms -> %d)\n",
+                        totalSteps, CAPIT_CLOSE_VAL, capitCloseMs, CAPIT_STOP_VAL);
+          start360(capit, CAPIT_CLOSE_VAL, capitCloseMs, "CAPIT-NUTUP");
+          enterArmSeq(AS_PICK_CLOSE_FIRST, now);
+        } else {
+          // TARUH : 1. Naikin L1 -> (L2 mentok) -> Capit buka -> (L2 lipat) -> Turunin L1
+          Serial.printf("  1/%u Naikin lengan 1 (%d selama %lu ms -> %d)\n",
+                        totalSteps, L1_UP_VAL, L1_UP_TIME_MS, L1_STOP_VAL);
+          start360(l1, L1_UP_VAL, L1_UP_TIME_MS, "L1-NAIK");
+          enterArmSeq(AS_L1_UP, now);
+        }
       }
       break;
 
-    case AS_L1_DOWN:
+    case AS_PICK_CLOSE_FIRST:
+      if (!capit.running) {
+        Serial.printf("  [WAIT] Capit berhenti, jeda %lu ms sebelum angkat L1...\n", STEP_PAUSE_MS);
+        enterArmSeq(AS_PICK_PAUSE_CLOSE, now);
+      }
+      break;
+
+    case AS_PICK_PAUSE_CLOSE:
+      if (now - armSeqStartMs >= STEP_PAUSE_MS) {
+        Serial.printf("  2/%u Naikin lengan 1 (%d selama %lu ms -> %d)\n",
+                      totalSteps, L1_UP_VAL, L1_UP_TIME_MS, L1_STOP_VAL);
+        start360(l1, L1_UP_VAL, L1_UP_TIME_MS, "L1-NAIK");
+        enterArmSeq(AS_L1_UP, now);
+      }
+      break;
+
+    case AS_L1_UP:
       if (!l1.running) enterArmSeq(AS_PAUSE_1, now);
       break;
 
     case AS_PAUSE_1:
       if (now - armSeqStartMs >= STEP_PAUSE_MS) {
-        Serial.printf("  2/5 Lengan 2 mentok (-> %d deg)\n", L2_MENTOK_DEG);
-        l2TargetDeg = L2_MENTOK_DEG;
-        enterArmSeq(AS_L2_MENTOK, now);
+        if (ENABLE_L2_AND_BASE) {
+          Serial.printf("  %u/%u Lengan 2 mentok (-> %d deg)\n",
+                        (isPick && !PICK_OPEN_BEFORE_GRAB) ? 3 : 2, totalSteps, L2_MENTOK_DEG);
+          l2TargetDeg = L2_MENTOK_DEG;
+          enterArmSeq(AS_L2_MENTOK, now);
+        } else if (isPick && !PICK_OPEN_BEFORE_GRAB) {
+          // Capit sudah nutup & L1 sudah naik -> lanjut jeda sebelum turunin L1
+          enterArmSeq(AS_PAUSE_4, now - PAUSE_BEFORE_L1_DOWN_MS);
+        } else {
+          enterArmSeq(AS_PAUSE_2, now - STEP_PAUSE_MS);
+        }
       }
       break;
 
     case AS_L2_MENTOK:
-      if (l2CurrentDeg == l2TargetDeg) enterArmSeq(AS_PAUSE_2, now);
+      if (l2CurrentDeg == l2TargetDeg) {
+        if (isPick && !PICK_OPEN_BEFORE_GRAB) {
+          enterArmSeq(AS_PAUSE_4, now - PAUSE_BEFORE_L1_DOWN_MS);
+        } else {
+          enterArmSeq(AS_PAUSE_2, now);
+        }
+      }
       break;
 
     case AS_PAUSE_2:
       if (now - armSeqStartMs >= STEP_PAUSE_MS) {
-        Serial.printf("  3/5 Capit buka (180 selama %lu ms -> 90)\n", CAPIT_OPEN_MS);
-        start360(capit, CAPIT_OPEN_VAL, CAPIT_OPEN_MS, "CAPIT-BUKA");
+        Serial.printf("  %u/%u Buka capit (%d selama %lu ms -> %d)\n",
+                      ENABLE_L2_AND_BASE ? 3 : 2, totalSteps,
+                      CAPIT_OPEN_VAL, capitOpenMs, CAPIT_STOP_VAL);
+        start360(capit, CAPIT_OPEN_VAL, capitOpenMs, "CAPIT-BUKA");
         enterArmSeq(AS_CAPIT_OPEN, now);
       }
       break;
@@ -408,42 +510,63 @@ void updateArmSequence(unsigned long now) {
 
     case AS_PAUSE_3:
       if (now - armSeqStartMs >= STEP_PAUSE_MS) {
-        if (armMode == ARM_PICKUP) {
-          Serial.printf("  4/5 Capit nutup/jepit (0 selama %lu ms -> 90)\n", CAPIT_CLOSE_MS);
-          start360(capit, CAPIT_CLOSE_VAL, CAPIT_CLOSE_MS, "CAPIT-JEPIT");
+        if (isPick) {
+          Serial.printf("  %u/%u Nutup capit (%d selama %lu ms -> %d)\n",
+                        ENABLE_L2_AND_BASE ? 4 : 3, totalSteps,
+                        CAPIT_CLOSE_VAL, capitCloseMs, CAPIT_STOP_VAL);
+          start360(capit, CAPIT_CLOSE_VAL, capitCloseMs, "CAPIT-NUTUP");
           enterArmSeq(AS_CAPIT_CLOSE_GRAB, now);
-        } else {
-          Serial.printf("  4/5 Lengan ngelipet: L2 -> %d deg, lalu L1 naik (0 selama 2000 ms -> 90)\n", L2_FOLD_DEG);
+        } else if (ENABLE_L2_AND_BASE) {
+          Serial.printf("  4/%u Lengan 2 lipat (-> %d deg)\n", totalSteps, L2_FOLD_DEG);
           l2TargetDeg = L2_FOLD_DEG;
           enterArmSeq(AS_L2_FOLD, now);
+        } else {
+          Serial.printf("  3/%u Turunin lengan 1 (%d selama %lu ms -> %d)\n",
+                        totalSteps, L1_DOWN_VAL, L1_DOWN_TIME_MS, L1_STOP_VAL);
+          start360(l1, L1_DOWN_VAL, L1_DOWN_TIME_MS, "L1-TURUN");
+          enterArmSeq(AS_L1_DOWN, now);
         }
       }
       break;
 
     case AS_CAPIT_CLOSE_GRAB:
-      if (!capit.running) enterArmSeq(AS_PAUSE_4, now);
+      if (!capit.running) {
+        Serial.printf("  [WAIT] Capit berhenti, jeda %lu ms sebelum L1 turun...\n", PAUSE_BEFORE_L1_DOWN_MS);
+        enterArmSeq(AS_PAUSE_4, now);
+      }
       break;
 
     case AS_PAUSE_4:
-      if (now - armSeqStartMs >= STEP_PAUSE_MS) {
-        Serial.printf("  5/5 Lengan ngelipet: L2 -> %d deg, lalu L1 naik (0 selama 2000 ms -> 90)\n", L2_FOLD_DEG);
-        l2TargetDeg = L2_FOLD_DEG;
-        enterArmSeq(AS_L2_FOLD, now);
+      if (now - armSeqStartMs >= PAUSE_BEFORE_L1_DOWN_MS) {
+        if (ENABLE_L2_AND_BASE) {
+          Serial.printf("  %u/%u Lengan 2 lipat (-> %d deg)\n",
+                        totalSteps - 1, totalSteps, L2_FOLD_DEG);
+          l2TargetDeg = L2_FOLD_DEG;
+          enterArmSeq(AS_L2_FOLD, now);
+        } else {
+          Serial.printf("  %u/%u Turunin lengan 1 (%d selama %lu ms -> %d)\n",
+                        totalSteps, totalSteps, L1_DOWN_VAL, L1_DOWN_TIME_MS, L1_STOP_VAL);
+          start360(l1, L1_DOWN_VAL, L1_DOWN_TIME_MS, "L1-TURUN");
+          enterArmSeq(AS_L1_DOWN, now);
+        }
       }
       break;
 
     case AS_L2_FOLD:
       if (l2CurrentDeg == l2TargetDeg) {
-        start360(l1, L1_UP_VAL, L1_UP_TIME_MS, "L1-NAIK");
-        enterArmSeq(AS_L1_UP, now);
+        Serial.printf("  %u/%u Turunin lengan 1 (%d selama %lu ms -> %d)\n",
+                      isPick ? 6 : 5, totalSteps, L1_DOWN_VAL, L1_DOWN_TIME_MS, L1_STOP_VAL);
+        start360(l1, L1_DOWN_VAL, L1_DOWN_TIME_MS, "L1-TURUN");
+        enterArmSeq(AS_L1_DOWN, now);
       }
       break;
 
-    case AS_L1_UP:
+    case AS_L1_DOWN:
       if (!l1.running) {
-        if (armMode == ARM_DROP && CLOSE_CAPIT_AFTER_DROP) {
-          Serial.printf("  5/5 Rapikan capit nutup (0 selama %lu ms -> 90)\n", CAPIT_CLOSE_MS);
-          start360(capit, CAPIT_CLOSE_VAL, CAPIT_CLOSE_MS, "CAPIT-RAPI");
+        if (!isPick && CLOSE_CAPIT_AFTER_DROP) {
+          Serial.printf("  %u/%u Rapikan capit nutup (0 selama %lu ms -> 90)\n",
+                        totalSteps, totalSteps, capitCloseMs);
+          start360(capit, CAPIT_CLOSE_VAL, capitCloseMs, "CAPIT-RAPI");
           enterArmSeq(AS_CAPIT_CLOSE_DROP, now);
         } else {
           armFinishedMode = armMode;
@@ -472,11 +595,15 @@ void relaxAllServos() {
   armMode = ARM_NONE;
   armJustFinished = false;
   l1.running = false;
+  l1.stopPulseActive = false;
   capit.running = false;
+  capit.stopPulseActive = false;
   posServosEnabled = false;
   ledcWrite(PIN_LENGAN1_360, 0);
-  ledcWrite(PIN_LENGAN2_180, 0);
-  ledcWrite(PIN_BASE_180, 0);
+  if (ENABLE_L2_AND_BASE) {
+    ledcWrite(PIN_LENGAN2_180, 0);
+    ledcWrite(PIN_BASE_180, 0);
+  }
   ledcWrite(PIN_CAPIT_360, 0);
   Serial.println("[ARM] Semua PWM servo OFF (duty=0).");
 }
@@ -525,6 +652,20 @@ void brakeImmediate() {
   currentA = 0;
   currentB = 0;
   applyMotorOutputs();
+}
+
+void disableMotorDriver() {
+  targetA = 0;
+  targetB = 0;
+  currentA = 0;
+  currentB = 0;
+  digitalWrite(PIN_STBY, LOW);
+  digitalWrite(PIN_AIN1, LOW);
+  digitalWrite(PIN_AIN2, LOW);
+  digitalWrite(PIN_BIN1, LOW);
+  digitalWrite(PIN_BIN2, LOW);
+  ledcWrite(PIN_PWMA, 0);
+  ledcWrite(PIN_PWMB, 0);
 }
 
 int stepToward(int current, int target) {
@@ -614,7 +755,7 @@ void startMainlineLeg(unsigned long now) {
 }
 
 void emergencyStop(const char* reason) {
-  brakeImmediate();
+  disableMotorDriver();
   armSeq = AS_IDLE;
   armMode = ARM_NONE;
   armJustFinished = false;
@@ -649,6 +790,7 @@ void startMission(uint8_t lockerId, const char* source) {
                 targetLocker, source);
 
   if (pickAtBaseFirst) {
+    disableMotorDriver();  // Matikan TB6612FNG selama lengan bekerja untuk tekan noise & arus
     reportStatus(ST_PICKING_BASE);
     if (skipArmMotion) {
       Serial.println("[SIM] Skip gerak lengan di BASE (1.5s)...");
@@ -697,17 +839,26 @@ void printHelp() {
   Serial.printf("TCRT5000    : S1=%d S2=%d S3=%d S4=%d S5=%d | CLP=%d | ActiveLow=%d | StopOnClp=%d\n",
                 PIN_S1, PIN_S2, PIN_S3, PIN_S4, PIN_S5, PIN_CLP,
                 lineActiveLow ? 1 : 0, branchStopOnClp ? 1 : 0);
-  Serial.printf("Lengan 4DOF : L1_360=%d | L2_180=%d | BASE_180=%d | CAPIT_360=%d\n",
-                PIN_LENGAN1_360, PIN_LENGAN2_180, PIN_BASE_180, PIN_CAPIT_360);
-  Serial.printf("Servo 360   : L1(0/90/180, max %lums) | Capit(0/90/180, buka=%lums nutup=%lums)\n",
-                L1_HARD_MAX_MS, CAPIT_OPEN_MS, CAPIT_CLOSE_MS);
+  Serial.printf("Lengan      : %s | L1_360=%d | CAPIT_360=%d",
+                ENABLE_L2_AND_BASE ? "4-SERVO" : "2-SERVO (L1+Capit saja)",
+                PIN_LENGAN1_360, PIN_CAPIT_360);
+  if (ENABLE_L2_AND_BASE) {
+    Serial.printf(" | L2_180=%d | BASE_180=%d", PIN_LENGAN2_180, PIN_BASE_180);
+  }
+  Serial.println();
+  Serial.printf("Servo 360   : L1(naik=%d/stop=%d/turun=%d, max %lums) | Capit(nutup=%d/stop=%d/buka=%d, buka=%lums nutup=%lums)\n",
+                L1_UP_VAL, L1_STOP_VAL, L1_DOWN_VAL, L1_HARD_MAX_MS,
+                CAPIT_CLOSE_VAL, CAPIT_STOP_VAL, CAPIT_OPEN_VAL, capitOpenMs, capitCloseMs);
   Serial.printf("SkipArm     : %s (ketik 'g') | PickAtBase: %s\n",
                 skipArmMotion ? "ON" : "OFF", pickAtBaseFirst ? "YA" : "TIDAK");
   Serial.println("Perintah Serial (115200 baud):");
   Serial.println("  1 / 2   : Tes misi penuh ke LOKER 1 / LOKER 2");
   Serial.println("  p / d   : Tes lengan AMBIL (BASE) / TARUH (LOKER)");
-  Serial.println("  i / k   : Tes Lengan 1 turun (180, 2s->90) / naik (0, 2s->90)");
+  Serial.printf("  i / k   : Tes Lengan 1 turun (%d, 2s->%d) / naik (%d, 2s->%d)\n",
+                L1_DOWN_VAL, L1_STOP_VAL, L1_UP_VAL, L1_STOP_VAL);
   Serial.println("  o / c   : Tes Capit buka (180->90) / nutup (0->90)");
+  Serial.println("  [ / ]   : Kurangi / tambah durasi BUKA capit +/-50 ms (100..2000 ms)");
+  Serial.println("  - / =   : Kurangi / tambah durasi NUTUP capit +/-50 ms (100..2000 ms)");
   Serial.println("  f / m   : Tes Lengan 2 lipat / mentok");
   Serial.println("  r / l   : Live monitor TCRT5000+CLP / toggle ActiveLOW");
   Serial.println("  g       : Toggle uji jalur tanpa menggerakkan lengan");
@@ -729,14 +880,40 @@ void handleSerial(char raw) {
     case 'd': armStartSequence(ARM_DROP); break;
     case 'i': start360(l1, L1_DOWN_VAL, L1_DOWN_TIME_MS, "TES-L1-TURUN"); break;
     case 'k': start360(l1, L1_UP_VAL, L1_UP_TIME_MS, "TES-L1-NAIK"); break;
-    case 'o': start360(capit, CAPIT_OPEN_VAL, CAPIT_OPEN_MS, "TES-CAPIT-BUKA"); break;
-    case 'c': start360(capit, CAPIT_CLOSE_VAL, CAPIT_CLOSE_MS, "TES-CAPIT-NUTUP"); break;
+    case 'o': start360(capit, CAPIT_OPEN_VAL, capitOpenMs, "TES-CAPIT-BUKA"); break;
+    case 'c': start360(capit, CAPIT_CLOSE_VAL, capitCloseMs, "TES-CAPIT-NUTUP"); break;
+    case '[':
+      capitOpenMs = (capitOpenMs > 150) ? (capitOpenMs - 50) : 100;
+      Serial.printf("[CAPIT] durasi BUKA = %lu ms | NUTUP = %lu ms\n", capitOpenMs, capitCloseMs);
+      break;
+    case ']':
+      capitOpenMs = min(capitOpenMs + 50, CAPIT_HARD_MAX_MS);
+      Serial.printf("[CAPIT] durasi BUKA = %lu ms | NUTUP = %lu ms\n", capitOpenMs, capitCloseMs);
+      break;
+    case '-':
+    case '_':
+      capitCloseMs = (capitCloseMs > 150) ? (capitCloseMs - 50) : 100;
+      Serial.printf("[CAPIT] durasi BUKA = %lu ms | NUTUP = %lu ms\n", capitOpenMs, capitCloseMs);
+      break;
+    case '=':
+    case '+':
+      capitCloseMs = min(capitCloseMs + 50, CAPIT_HARD_MAX_MS);
+      Serial.printf("[CAPIT] durasi BUKA = %lu ms | NUTUP = %lu ms\n", capitOpenMs, capitCloseMs);
+      break;
     case 'f':
+      if (!ENABLE_L2_AND_BASE) {
+        Serial.println("[INFO] L2 sedang OFF (ENABLE_L2_AND_BASE = false).");
+        break;
+      }
       posServosEnabled = true;
       l2TargetDeg = L2_FOLD_DEG;
       Serial.printf("[TES-L2] Lipat -> %d deg\n", L2_FOLD_DEG);
       break;
     case 'm':
+      if (!ENABLE_L2_AND_BASE) {
+        Serial.println("[INFO] L2 sedang OFF (ENABLE_L2_AND_BASE = false).");
+        break;
+      }
       posServosEnabled = true;
       l2TargetDeg = L2_MENTOK_DEG;
       Serial.printf("[TES-L2] Mentok -> %d deg\n", L2_MENTOK_DEG);
@@ -774,7 +951,13 @@ void handleSerial(char raw) {
 void updateMission(unsigned long now) {
   bool s[5] = {};
   bool clp = false;
-  readLineMask(s, &clp);
+  // Hanya baca TCRT5000 saat robot benar-benar bernavigasi (tidak spam GPIO saat lengan bekerja)
+  const bool needLineRead = (runState == RS_FOLLOW_MAINLINE ||
+                             runState == RS_DRIVE_TO_LOCKER ||
+                             runState == RS_REV_MAINLINE_TO_BASE);
+  if (needLineRead) {
+    readLineMask(s, &clp);
+  }
 
   switch (runState) {
     case RS_IDLE:
@@ -806,7 +989,8 @@ void updateMission(unsigned long now) {
       if (afterStart && debounced && isLeftBranchJunction(s)) {
         lastJunctionMs = now;
         junctionsSeen++;
-        Serial.printf("[NAV] Pertigaan #%u terdeteksi (target=LOKER %u)\n", junctionsSeen, targetLocker);
+        Serial.printf("[NAV t=%lu] Pertigaan #%u terdeteksi (target=LOKER %u)\n",
+                      now - mainlineStartMs, junctionsSeen, targetLocker);
         if (junctionsSeen >= targetLocker) {
           mainlineDriveMs = now - mainlineStartMs;
           Serial.println("[NAV] Belok kiri 90 deg masuk cabang loker...");
@@ -838,6 +1022,7 @@ void updateMission(unsigned long now) {
 
     case RS_SETTLE_AT_LOCKER:
       if (now - stateStartMs >= BRAKE_SETTLE_MS) {
+        disableMotorDriver();  // Matikan TB6612FNG selama lengan bekerja
         reportStatus(ST_DROPPING_LOCKER);
         if (skipArmMotion) {
           Serial.printf("[SIM] Skip gerak lengan di LOKER %u (1.5s)...\n", targetLocker);
@@ -898,6 +1083,7 @@ void updateMission(unsigned long now) {
     }
 
     case RS_DONE:
+      disableMotorDriver();
       Serial.printf("[DONE] Kembali ke BASE dari LOKER %u (maju=%lu ms, cabang=%lu ms).\n",
                     targetLocker, mainlineDriveMs, branchDriveMs);
       reportStatus(ST_DONE_AT_BASE);
@@ -927,15 +1113,19 @@ void setup() {
   ledcWrite(PIN_PWMA, 0);
   ledcWrite(PIN_PWMB, 0);
 
-  // Timer 1 (50 Hz, 14-bit) untuk 4 servo lengan (start duty=0 agar tidak menyentak)
+  // Timer 1 (50 Hz, 14-bit) untuk servo lengan (start duty=0 agar tidak menyentak)
   const bool okL1 = ledcAttach(PIN_LENGAN1_360, SERVO_FREQ_HZ, SERVO_RES_BITS);
-  const bool okL2 = ledcAttach(PIN_LENGAN2_180, SERVO_FREQ_HZ, SERVO_RES_BITS);
-  const bool okB  = ledcAttach(PIN_BASE_180,    SERVO_FREQ_HZ, SERVO_RES_BITS);
   const bool okC  = ledcAttach(PIN_CAPIT_360,   SERVO_FREQ_HZ, SERVO_RES_BITS);
   ledcWrite(PIN_LENGAN1_360, 0);
-  ledcWrite(PIN_LENGAN2_180, 0);
-  ledcWrite(PIN_BASE_180, 0);
   ledcWrite(PIN_CAPIT_360, 0);
+  bool okL2 = true;
+  bool okB  = true;
+  if (ENABLE_L2_AND_BASE) {
+    okL2 = ledcAttach(PIN_LENGAN2_180, SERVO_FREQ_HZ, SERVO_RES_BITS);
+    okB  = ledcAttach(PIN_BASE_180,    SERVO_FREQ_HZ, SERVO_RES_BITS);
+    ledcWrite(PIN_LENGAN2_180, 0);
+    ledcWrite(PIN_BASE_180, 0);
+  }
 
   for (uint8_t i = 0; i < 5; i++) {
     pinMode(LINE_PINS[i], INPUT);
@@ -956,6 +1146,8 @@ void setup() {
   WiFi.mode(WIFI_STA);
   WiFi.disconnect();
   delay(50);
+  // Turunkan daya TX Wi-Fi (cukup untuk ESP-NOW jarak meja/ruangan) untuk menekan lonjakan arus radio
+  WiFi.setTxPower(WIFI_POWER_8_5dBm);
   esp_wifi_set_channel(WIFI_CHANNEL, WIFI_SECOND_CHAN_NONE);
 
   if (esp_now_init() != ESP_OK) {
@@ -963,8 +1155,11 @@ void setup() {
   } else {
     esp_now_register_recv_cb(onEspNowRecv);
     ensurePeer(lastRfidMac);
+    // Beri tahu node RFID bahwa S3 siap (membuka kunci busy jika S3 sempat reset)
+    reportStatus(ST_IDLE);
   }
 
+  Serial.printf("[BOOT] Reset reason: %d\n", static_cast<int>(esp_reset_reason()));
   printHelp();
 }
 
